@@ -446,6 +446,11 @@ h1{font-size:26px} h1 em{font-size:30px}
 .jump::-webkit-scrollbar{display:none}
 .jump a{flex:none;font-size:12.5px;font-weight:600;color:var(--muted);text-decoration:none;padding:7px 12px;border-radius:999px;border:1px solid var(--line);background:var(--card)}
 .jump a:hover{color:var(--ink);border-color:var(--muted)}
+.cal{border:1px solid var(--tileBline,var(--line));border-radius:14px;padding:14px;margin:0 0 12px;display:flex;flex-direction:column;gap:10px}
+.cal .hint{margin:0;font-size:12.5px;opacity:.8}
+.caltap{min-height:96px;font-size:17px;font-weight:600;border-radius:14px;background:var(--orange);color:#120800;border:0;cursor:pointer}
+.caltap:disabled{opacity:.35;cursor:default}
+.caltap.hit{filter:brightness(1.25)}
 .jump a.cur{color:var(--onstrong);background:var(--strong);border-color:var(--strong)}
 .wrap>section,.wrap>div,.wrap>details,.more>details{scroll-margin-top:64px}
 
@@ -801,11 +806,23 @@ details.panel>summary::-webkit-details-marker{display:none}
       <label class="f check"><input type="checkbox" id="skPhrase"> Cambiar sección con la estructura</label>
       <label class="f check"><input type="checkbox" id="skAlign"> Alinear el compás 1 con el CDJ</label>
       <label class="f" title="Lo que tardan Pro DMX, la interfaz DMX y las luces en reaccionar. Si las luces llegan tarde, súbelo; si se adelantan, bájalo.">Adelantar luces (ms)
-        <input type="number" id="skLead" min="0" max="250" step="5" style="width:90px">
+        <span style="display:flex;gap:6px;align-items:center"><input type="number" id="skLead" min="0" max="400" step="5" style="width:90px"><button type="button" id="calOpen" class="mini">Medir</button></span>
       </label>
       <label class="f">"Groove" cuenta como
         <select id="skGroove"><option value="drop">Drop</option><option value="build">Build</option><option value="break">Break</option><option value="intro">Intro</option></select>
       </label>
+    </div>
+    <div class="cal" id="calBox" hidden>
+      <b>Medir la latencia de las luces</b>
+      <p class="hint">La app hará parpadear una escena flash 20 veces. Mira las luces (no la pantalla) y toca el botón o la barra espaciadora cada vez que veas el destello.</p>
+      <div class="row" style="align-items:center">
+        <label class="f">Escena de prueba (flash)<select id="calScene"></select></label>
+        <button type="button" id="calGo" class="mini">Empezar</button>
+        <button type="button" id="calClose" class="mini">Cerrar</button>
+      </div>
+      <button type="button" id="calTap" class="caltap" disabled>Toca aquí cuando veas el destello</button>
+      <div class="midimon" id="calMsg" aria-live="polite">Elige una escena flash y dale Empezar. El show debe estar detenido.</div>
+      <button type="button" id="calUse" class="mini" hidden></button>
     </div>
     <div class="stdgrid" id="skDecks"></div>
     <details style="margin-top:12px">
@@ -2247,7 +2264,62 @@ $('skScan').onclick=skScan;
 $('skBpm').onchange=e=>{ S.sk.bpm=e.target.checked; save(); };
 $('skPhrase').onchange=e=>{ S.sk.phrase=e.target.checked; SK.lastStruct=null; save(); };
 $('skAlign').onchange=e=>{ S.sk.align=e.target.checked; save(); };
-$('skLead').value=S.sk.lead; $('skLead').onchange=e=>{ S.sk.lead=Math.max(0,Math.min(250,Math.round(+e.target.value||0))); e.target.value=S.sk.lead; save(); };
+$('skLead').value=S.sk.lead; $('skLead').onchange=e=>{ S.sk.lead=Math.max(0,Math.min(400,Math.round(+e.target.value||0))); e.target.value=S.sk.lead; save(); };
+
+// medir latencia: la app hace parpadear una escena flash y tú tocas cuando ves el destello en las luces
+const CAL={on:false,flashes:[],taps:[],timer:0,n:0,next:0,res:null};
+const CAL_N=20, CAL_MS=700, CAL_SKIP=4;
+function calFill(){
+  const s=$('calScene'), fl=(S.cat||[]).filter(c=>c.mode==='flash'&&!c.pending);
+  s.innerHTML=''; if(!fl.length) s.add(new Option('— no hay escenas flash con MIDI —',''));
+  fl.forEach(c=>s.add(new Option(c.name,c.name)));
+  if(S.sk.calScene&&fl.some(c=>c.name===S.sk.calScene)) s.value=S.sk.calScene;
+  else { const st=fl.find(c=>/strob|stb|flash|shutter/i.test(c.name)); if(st) s.value=st.name; }
+}
+function calStop(msg){
+  clearInterval(CAL.timer); CAL.on=false; $('calTap').disabled=true; $('calGo').textContent='Empezar';
+  const c=sc($('calScene').value); if(c) off(c,performance.now()+5);
+  if(msg) $('calMsg').textContent=msg;
+}
+function calResult(){
+  const d=[];
+  CAL.taps.forEach(t=>{ let best=null; CAL.flashes.forEach((f,i)=>{ if(i<CAL_SKIP) return; const x=t-f; if(x>-150&&x<450&&(best==null||Math.abs(x)<Math.abs(best))) best=x; }); if(best!=null) d.push(best); });
+  if(d.length<6) return calStop('Muy pocos toques válidos ('+d.length+'). Toca en cada destello y vuelve a intentarlo.');
+  d.sort((a,b)=>a-b); const med=d[d.length>>1], spread=d[Math.floor(d.length*.8)]-d[Math.floor(d.length*.2)];
+  const ms=Math.max(0,Math.min(400,Math.round(med/5)*5)); CAL.res=ms;
+  calStop('Latencia medida: '+ms+' ms (con '+d.length+' toques'+(spread>120?'; variaron mucho, conviene repetir':'')+'). Ahora tienes '+(+S.sk.lead||0)+' ms.');
+  const u=$('calUse'); u.textContent='Usar '+ms+' ms'; u.hidden=false;
+}
+function calTick(){
+  const c=sc($('calScene').value), now=performance.now();
+  if(!c){ return calStop('La escena de prueba ya no existe.'); }
+  while(CAL.n<CAL_N&&CAL.next<now+100){ on(c,CAL.next); off(c,CAL.next+120); CAL.flashes.push(CAL.next); CAL.n++; CAL.next+=CAL_MS; }
+  if(CAL.n>=CAL_N&&now>CAL.flashes[CAL_N-1]+600) calResult();
+}
+function calTap(){
+  if(!CAL.on) return; CAL.taps.push(performance.now());
+  const b=$('calTap'); b.classList.add('hit'); setTimeout(()=>b.classList.remove('hit'),90);
+  $('calMsg').textContent='Toques: '+CAL.taps.length+' · destellos: '+CAL.n+' de '+CAL_N;
+}
+$('calOpen').onclick=()=>{ const b=$('calBox'); b.hidden=!b.hidden; if(!b.hidden) calFill(); else if(CAL.on) calStop(); };
+$('calClose').onclick=()=>{ if(CAL.on) calStop(); $('calBox').hidden=true; };
+$('calScene').onchange=e=>{ S.sk.calScene=e.target.value; save(); };
+$('calGo').onclick=()=>{
+  if(CAL.on) return calStop('Medición cancelada.');
+  const c=sc($('calScene').value);
+  if(!c) return void($('calMsg').textContent='Elige una escena flash que ya tenga MIDI en Pro DMX.');
+  if(!out) return void($('calMsg').textContent='Primero elige la salida MIDI a Pro DMX (en Conexión MIDI).');
+  if(playing) return void($('calMsg').textContent='Detén el show antes de medir: la medición usa la misma salida MIDI.');
+  S.sk.calScene=c.name; save();
+  Object.assign(CAL,{on:true,flashes:[],taps:[],n:0,next:performance.now()+1500,res:null});
+  $('calUse').hidden=true; $('calTap').disabled=false; $('calTap').focus(); $('calGo').textContent='Cancelar';
+  $('calMsg').textContent='Prepárate: empieza en 1.5 s. Los primeros '+CAL_SKIP+' destellos no cuentan.';
+  CAL.timer=setInterval(calTick,20);
+};
+$('calTap').addEventListener('pointerdown',e=>{ e.preventDefault(); calTap(); });
+$('calUse').onclick=()=>{ if(CAL.res==null) return; S.sk.lead=CAL.res; $('skLead').value=CAL.res; save(); $('calUse').hidden=true; $('calMsg').textContent='Listo: "Adelantar luces" quedó en '+CAL.res+' ms.'; };
+// mientras se mide, la barra espaciadora es el botón de toque (y no arranca el show)
+document.addEventListener('keydown',e=>{ if(!CAL.on||e.code!=='Space') return; e.preventDefault(); e.stopImmediatePropagation(); if(!e.repeat) calTap(); },true);
 $('skGroove').onchange=e=>{ S.sk.groove=e.target.value; SK.lastStruct=null; save(); };
 $('skConnect').onclick=async()=>{ if(SK.timer){ skStop(); return; } if(await skTest()) skStart(); };
 $('skCopy').onclick=()=>{ const txt=JSON.stringify({master:SK.master,detail:SK.detail},null,1); try{ navigator.clipboard.writeText(txt); $('skCopy').textContent='Copiado ✓'; }catch(e){ $('skCopy').textContent='No se pudo copiar'; } setTimeout(()=>$('skCopy').textContent='Copiar datos del deck master',1500); };
