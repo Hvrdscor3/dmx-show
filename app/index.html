@@ -682,6 +682,25 @@ details.panel>summary::-webkit-details-marker{display:none}
 .fix{margin:0;padding-left:18px;font-size:13px;line-height:1.6;color:var(--ink)}
 .okbox{padding:16px 18px;border-radius:14px;border:1px solid var(--go);background:color-mix(in srgb,var(--go) 10%,var(--card))}
 .okbox b{font-size:16px}
+/* en vivo por capas */
+.lv{--led:var(--led-drop)}
+.lvhead h2{font-size:24px;margin:0}
+.lvhead .hint{margin:6px 0 12px}
+.lvrow{padding:10px 0;border-top:1px solid var(--line)}
+.lvrow[data-l="mov"]{--led:var(--led-intro)}.lvrow[data-l="dim"]{--led:var(--led-build)}.lvrow[data-l="stb"]{--led:var(--led-drop)}
+.lvh{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.lvh b{font-size:15px;min-width:110px}
+.lvst{font-size:12px;color:var(--muted);flex:1;min-width:140px}
+.lvst.fix{color:var(--ink);font-weight:600}
+.lvh .mini[aria-pressed="true"]{background:var(--strong);color:var(--onstrong);border-color:var(--strong)}
+.lvg{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px}
+.lvg .sp{min-height:48px;touch-action:none;user-select:none}
+.lvg .sp .n .px{display:none}
+.lvg .sp.q{outline:2px dashed var(--led);outline-offset:-2px}
+.lvg .sp.held{background:var(--led);color:#000}
+.lvg .sp.latch{border-color:var(--led);border-style:dashed}
+#editor.fold>:not(.edhead){display:none}
+.edfold{margin-left:auto}
 </style>
 </head>
 <body>
@@ -696,9 +715,17 @@ details.panel>summary::-webkit-details-marker{display:none}
   <main class="screen" id="scr-main" data-screen="main">
 
   <nav class="jump" aria-label="Secciones de la app">
-    <a href="#player">Reproductor</a><a href="#skPanel">ShowKontrol</a><a href="#editor">Escena</a><a href="#songs">Canciones</a><a href="#ajustes">Ajustes y MIDI</a><a href="#manos">Manos</a><a href="#horario">Horario</a><a href="#stdPanel">Señal estándar</a><a href="#tecnico">Técnico</a>
+    <a href="#envivo">En vivo</a><a href="#player">Reproductor</a><a href="#skPanel">ShowKontrol</a><a href="#editor">Secciones</a><a href="#songs">Canciones</a><a href="#ajustes">Ajustes y MIDI</a><a href="#manos">Manos</a><a href="#horario">Horario</a><a href="#stdPanel">Señal estándar</a><a href="#tecnico">Técnico</a>
     <span class="dockctl"><button id="dockReset" hidden>Restablecer</button><button id="dockEdit" title="Cambiar el orden de las secciones de la página">⇅ Ordenar</button></span>
   </nav>
+
+  <section class="panel lv" id="envivo" aria-label="En vivo por capas">
+    <div class="lvhead">
+      <h2>En vivo <em>por capas</em></h2>
+      <p class="hint">Toca una escena y entra en el siguiente compás; la capa queda <b>fija</b> aunque cambie la sección. Suelta el fijo para que la sección mande otra vez. Shutter: mantén presionado; doble toque lo deja prendido. Teclas: <code>Q</code> otro movimiento · <code>A</code> otro dimmer · <code>C</code> otro color · mantener <code>X</code> shutter.</p>
+    </div>
+    <div id="lvRows"></div>
+  </section>
 
   <section class="deck" id="player" aria-label="Reproductor">
     <div class="deck-top">
@@ -726,10 +753,6 @@ details.panel>summary::-webkit-details-marker{display:none}
         <div class="lcd-foot"><span id="barInfo">Compás 1</span><span id="lcdStd">STD —</span><span id="lcdColor">COLOR —</span></div>
       </div>
       <div class="deck-side">
-        <label class="f">Género
-          <select id="genre"></select>
-        </label>
-        <button class="hwbtn" id="loadGenre">Cargar plantilla</button>
         <div class="row">
           <label class="f">BPM
             <input type="number" id="bpm" min="60" max="200" step="1" value="124">
@@ -834,7 +857,7 @@ details.panel>summary::-webkit-details-marker{display:none}
   </section>
 
   <section class="panel" id="editor" data-s="intro">
-    <div class="edhead"><span class="pill"></span><h2><span id="edTitle">Intro</span> <em id="edSub">en escena</em></h2><div class="edtabs" id="edTabs" aria-label="Sección que editas"></div></div>
+    <div class="edhead"><span class="pill"></span><h2><span id="edTitle">Intro</span> <em id="edSub">en escena</em></h2><div class="edtabs" id="edTabs" aria-label="Sección que editas"></div><button type="button" class="mini edfold" id="edFold" aria-expanded="false">Mostrar editor</button></div>
     <div class="secthead">
       <h3>Escenas de la sección, por capas</h3>
       <div class="legend"><span><i class="ld on"></i>En la sección</span><span><i class="ld lit"></i>Prendida ahora</span><span><b class="md">TGL</b>Toggle</span><span><b class="md">FLS</b>Flash</span><span><i class="ld pend"></i>Sin MIDI todavía</span></div>
@@ -1233,6 +1256,17 @@ function fdList(){ const seen={}; return (S.importLive||[]).filter(f=>{ const k=
 function fdCfg(f){ const k=fdKey(f); if(!S.faders[k]) S.faders[k]=FD_DEF(); return S.faders[k]; }
 const HD_OWN={}; // ch:cc → último momento en que una mano controló ese fader
 const HD_KEEP=new Set(); // escenas prendidas con un gesto: el cambio de sección no las apaga
+// ---------- EN VIVO POR CAPAS ----------
+// movimiento, dimmer y color: una escena a la vez; si la eliges tú, la capa queda fija y la sección ya no la cambia.
+// shutter y extras: mientras lo mantienes (o fijado con doble toque).
+const LV_EXCL=['mov','dim','color'];
+S.lv=Object.assign({mov:{lock:false,pick:null},dim:{lock:false,pick:null},color:{lock:false,pick:null},stb:{lock:false}},S.lv||{});
+const LV_KEEP=new Set();   // shutter/extras mantenidos o fijados
+const LV_LATCH=new Set();  // fijados con doble toque
+const LVQ={};              // cambios esperando el compás
+function lvLayer(c){ const st=stageOf(c); if(st==='color') return 'color'; if(c.cat==='dim') return 'dim'; if(st==='mov') return 'mov'; return 'stb'; }
+function lvLocked(n){ const c=sc(n); if(!c) return false; const L=S.lv[lvLayer(c)]; return !!(L&&L.lock); }
+function lvWant(){ const w=[]; LV_EXCL.forEach(k=>{ const L=S.lv[k]; if(L.lock&&L.pick&&sc(L.pick)) w.push(L.pick); }); return w; }
 const FD={};   // estado en vivo por ch:cc → {sent, manual (sección donde lo moviste), sec}
 function fdSecKey(){ return isPart(live)?stdKey(live):live; }
 function fdProgress(){
@@ -1392,22 +1426,23 @@ function applySection(t,keepColor){
   if(!keepColor){ sendStd(live,t); suiteSection(live,t); }
   const sec=obj(live)||{fixed:[],colors:[]};
   if(!keepColor){ colorIdx=0; }
-  curColor=sec.colors.length?sec.colors[colorIdx%sec.colors.length]:null;
-  const want=new Set(sec.fixed); if(curColor) want.add(curColor);
-  [...lit].forEach(n=>{ if(!want.has(n)&&!HD_KEEP.has(n)) setScene(n,false,t); });
+  curColor=S.lv.color.lock?(S.lv.color.pick||null):(sec.colors.length?sec.colors[colorIdx%sec.colors.length]:null);
+  const want=new Set(sec.fixed.filter(n=>!lvLocked(n))); if(curColor) want.add(curColor);
+  lvWant().forEach(n=>want.add(n));
+  [...lit].forEach(n=>{ if(!want.has(n)&&!HD_KEEP.has(n)&&!LV_KEEP.has(n)) setScene(n,false,t); });
   // se prenden por capas: movimiento base → color → haz y láser → strobe
   const rank=n=>{ const c=sc(n); if(!c) return 9; return {mov:0,color:1,beam:2,stb:3}[stageOf(c)]??2; };
   [...want].sort((a,b)=>rank(a)-rank(b)).forEach(n=>setScene(n,true,t));
   queueUi();
 }
 function rotateColor(t){
-  const sec=obj(live); if(!sec||sec.colors.length<2) return;
+  const sec=obj(live); if(!sec||sec.colors.length<2||S.lv.color.lock) return;
   colorIdx=(colorIdx+1)%sec.colors.length;
   const next=sec.colors[colorIdx];
   if(curColor && curColor!==next) setScene(curColor,false,t);
   curColor=next; setScene(next,true,t); queueUi();
 }
-function allOff(t){ HD_KEEP.clear(); [...lit].forEach(n=>setScene(n,false,t)); curColor=null; queueUi(); }
+function allOff(t){ HD_KEEP.clear(); LV_KEEP.clear(); LV_LATCH.clear(); Object.keys(LVQ).forEach(k=>delete LVQ[k]); [...lit].forEach(n=>setScene(n,false,t)); curColor=null; queueUi(); }
 function panic(){
   warmSet(false);
   allOff(performance.now()); stdOff(performance.now()); suiteOff();
@@ -1440,12 +1475,13 @@ function fire(t){
     if(queued!==live){ live=queued; applySection(t); }
     barsInSec=jumpPos!=null?jumpPos:(step===0?1:0); jumpPos=null; queued=null; switched=true;
   }
+  if(Object.keys(LVQ).length && bar>0 && quantOk()) lvFlush(t);
   if(step===0 && !switched && bar>1){
     const ev=+((obj(live)||{}).every)||4;
     if((barsInSec-1)%ev===0 && barsInSec>1) rotateColor(t);
   }
   const sec=obj(live)||{hits:[]}, fired=[];
-  rowsOf(sec).forEach((name,i)=>{ if(name&&sec.hits[i]&&sec.hits[i][step]&&rateOk(sec,i)){ hit(name,t); fired.push(i);} });
+  rowsOf(sec).forEach((name,i)=>{ if(name&&sec.hits[i]&&sec.hits[i][step]&&rateOk(sec,i)&&!lvLocked(name)){ hit(name,t); fired.push(i);} });
   const s=step,b=bar,sn=live;
   setTimeout(()=>paint(s,fired,b,sn),Math.max(0,t-performance.now()));
   faderTick(t);
@@ -1534,7 +1570,7 @@ function onThru(ev){
 // ---------- interfaz ----------
 const beats=[...$('beats').children];
 let cells=[], lamps=[], heads=[], uiPending=false;
-function queueUi(){ if(uiPending)return; uiPending=true; requestAnimationFrame(()=>{uiPending=false; renderChips();}); }
+function queueUi(){ if(uiPending)return; uiPending=true; requestAnimationFrame(()=>{uiPending=false; renderChips(); renderLv();}); }
 let shownLive='intro';
 function paint(s,fired,b,sn){
   if(modeDirty){ modeDirty=false; renderSecs(); renderOverview(); }
@@ -1564,7 +1600,7 @@ function updateLcd(s){
   $('lcdBeat').textContent=s>=0?String(Math.floor(s/4)+1):'–';
   $('lcdColor').textContent='COLOR '+(curColor||'—');
   const ps=playSong();
-  $('lcdGenre').textContent=mode==='song'&&ps?'♫ '+ps.name.toUpperCase():(GENRES[S.genre]||{name:''}).name.toUpperCase();
+  $('lcdGenre').textContent=mode==='song'&&ps?'♫ '+ps.name.toUpperCase():'EN VIVO';
   $('lcdAuto').textContent=mode==='song'?'CANCIÓN':'AUTO';
   $('lcdAuto').classList.toggle('on',autoOn());
   const sy=$('lcdSync'); sy.textContent=ext?'EXT CLOCK':'INT'; sy.classList.toggle('on',ext);
@@ -1685,6 +1721,97 @@ function renderChips(){
   $('colorEvery').value=String(sec.every||4);
 }
 function liveRefresh(){ if(playing&&edObj()===obj(live)) applySection(performance.now()+20,true); }
+// ---------- en vivo por capas: lógica ----------
+const LV_ROWS=[['mov','Movimiento'],['dim','Dimmer'],['color','Color'],['stb','Shutter y extras']];
+const lvList=k=>S.cat.filter(c=>lvLayer(c)===k).sort((a,b)=>(a.pending-b.pending)||(k==='stb'?(a.cat==='strobe'?0:1)-(b.cat==='strobe'?0:1):0));
+// prende la escena de una capa exclusiva (o ninguna) y apaga las demás de esa capa
+function lvApply(k,name,t){
+  const L=S.lv[k]; L.lock=true; L.pick=name||null;
+  S.cat.forEach(c=>{ if(lvLayer(c)===k&&c.name!==name&&lit.has(c.name)&&!HD_KEEP.has(c.name)) setScene(c.name,false,t); });
+  if(name) setScene(name,true,t);
+  if(k==='color') curColor=name||null;
+  save(); queueUi(); updateLcd(-1);
+}
+function lvFlush(t){ Object.keys(LVQ).forEach(k=>{ const v=LVQ[k]; delete LVQ[k]; lvApply(k,v,t); }); }
+function lvPick(k,name){
+  const L=S.lv[k], cur=k in LVQ?LVQ[k]:(L.lock?L.pick:null);
+  if(L.lock&&cur===name) name=null;                    // tocar la que ya está la apaga
+  if(playing&&(S.quant||'bar')!=='now'){ LVQ[k]=name; queueUi(); }
+  else lvApply(k,name,performance.now()+10);
+}
+function lvNext(k){
+  const all=lvList(k), ok=all.filter(c=>!c.pending), list=ok.length?ok:all; if(!list.length) return;
+  const L=S.lv[k], cur=k in LVQ?LVQ[k]:(L.lock?L.pick:list.find(c=>lit.has(c.name))?.name);
+  const i=list.findIndex(c=>c.name===cur);
+  lvPick(k,list[(i+1)%list.length].name);
+}
+function lvUnlock(k){
+  const L=S.lv[k]; L.lock=false; L.pick=null; delete LVQ[k]; save();
+  if(playing) applySection(performance.now()+20,true);
+  queueUi();
+}
+// shutter: mantener = prendido; doble toque = se queda
+const lvTaps={};
+function lvDown(name){
+  const now=performance.now(), t=now+5;
+  if(LV_LATCH.has(name)){ LV_LATCH.delete(name); LV_KEEP.delete(name); setScene(name,false,t); lvTaps[name]=0; queueUi(); return 'off'; }
+  const dbl=now-(lvTaps[name]||0)<320; lvTaps[name]=now;
+  LV_KEEP.add(name); setScene(name,true,t);
+  if(dbl) LV_LATCH.add(name);
+  queueUi(); return dbl?'latch':'hold';
+}
+function lvUp(name){
+  if(LV_LATCH.has(name)||!LV_KEEP.has(name)) return;
+  LV_KEEP.delete(name); setScene(name,false,performance.now()+5); queueUi();
+}
+let lvSig='';
+function renderLv(){
+  const box=$('lvRows'); if(!box) return;
+  const sig=S.cat.map(c=>c.name+lvLayer(c)).join('|');
+  if(sig!==lvSig){ lvSig=sig; box.innerHTML='';
+    if(!S.cat.length){ box.appendChild(el('p','empty','Importa tu archivo de Pro DMX (en Ajustes y MIDI) para llenar las capas.')); }
+    else LV_ROWS.forEach(([k,label])=>{
+      const row=el('div','lvrow'); row.dataset.l=k;
+      const h=el('div','lvh'); h.appendChild(el('b','',label)); h.appendChild(el('span','lvst'));
+      const list=lvList(k);
+      if(k==='stb'){
+        const m=el('button','mini lvman','Solo a mano'); m.type='button'; m.title='La sección deja de prender shutter, láser y efectos, y se callan los golpes al ritmo';
+        m.onclick=()=>{ S.lv.stb.lock=!S.lv.stb.lock; save(); if(playing) applySection(performance.now()+20,true); queueUi(); }; h.appendChild(m);
+      } else {
+        const f=el('button','mini lvfix','Fijo'); f.type='button'; f.title='Fijo: la sección no cambia esta capa. Suéltalo para que la sección mande.';
+        f.onclick=()=>{ const L=S.lv[k]; if(L.lock) lvUnlock(k); else { const on=list.find(c=>lit.has(c.name)); lvApply(k,on?on.name:null,performance.now()+10); } }; h.appendChild(f);
+        if(k==='color'){ const n=el('button','mini','Sin color'); n.type='button'; n.onclick=()=>{ delete LVQ.color; lvApply('color',null,performance.now()+10); }; h.appendChild(n); }
+        const o=el('button','mini','Otro ⟳'); o.type='button'; o.onclick=()=>lvNext(k); h.appendChild(o);
+      }
+      row.appendChild(h);
+      const g=el('div','lvg');
+      if(!list.length) g.appendChild(el('p','empty',k==='dim'?'No hay escenas de dimmer (usa el prefijo DIM | en Pro DMX).':'No hay escenas en esta capa.'));
+      list.forEach(c=>{
+        const b=scenePad(c,false,null,k==='color'?' color':''); b.dataset.n=c.name;
+        if(k==='color') b.style.setProperty('--sw',swatchOf(c.name));
+        if(k==='stb'){
+          b.addEventListener('pointerdown',e=>{ e.preventDefault(); const r=lvDown(c.name); if(r==='hold'){ try{ b.setPointerCapture(e.pointerId); }catch(_){} } });
+          const up=()=>lvUp(c.name); b.addEventListener('pointerup',up); b.addEventListener('pointercancel',up);
+          b.addEventListener('keydown',e=>{ if((e.key==='Enter'||e.key===' ')&&!e.repeat){ e.preventDefault(); lvDown(c.name); } });
+          b.addEventListener('keyup',e=>{ if(e.key==='Enter'||e.key===' ') lvUp(c.name); });
+        } else b.onclick=()=>lvPick(k,c.name);
+        g.appendChild(b);
+      });
+      row.appendChild(g); box.appendChild(row);
+    });
+  }
+  box.querySelectorAll('.lvrow').forEach(row=>{
+    const k=row.dataset.l, L=S.lv[k], q=k in LVQ, st=row.querySelector('.lvst');
+    if(k==='stb'){ const m=row.querySelector('.lvman'); m.setAttribute('aria-pressed',L.lock?'true':'false');
+      st.textContent=L.lock?'Solo tú: la sección no prende extras ni golpes':'La sección también prende extras y golpes'; st.classList.toggle('fix',L.lock); }
+    else { row.querySelector('.lvfix').setAttribute('aria-pressed',L.lock?'true':'false');
+      st.textContent=q?'Cambia en el compás → '+(LVQ[k]||'nada'):L.lock?'Fijo: '+(L.pick||(k==='color'?'sin color':'apagado')):'La sección manda'; st.classList.toggle('fix',L.lock||q); }
+    row.querySelectorAll('.sp').forEach(b=>{ const n=b.dataset.n;
+      const on=k==='stb'?LV_KEEP.has(n):(L.lock?L.pick===n:lit.has(n));
+      b.classList.toggle('on',on); b.classList.toggle('lit',lit.has(n)); b.setAttribute('aria-pressed',on?'true':'false');
+      b.classList.toggle('q',q&&LVQ[k]===n); b.classList.toggle('held',k==='stb'&&LV_KEEP.has(n)&&!LV_LATCH.has(n)); b.classList.toggle('latch',LV_LATCH.has(n)); });
+  });
+}
 function renderEditor(){
   const ed=$('editor');
   if(edit.song){ const s=songById(edit.song), pt=edObj();
@@ -2327,8 +2454,6 @@ $('skRawBtn').onclick=()=>{ $('skRaw').textContent=JSON.stringify(SK.detail||{},
 if(S.sk.on) skStart();
 
 // controles
-const gs=$('genre'); Object.entries(GENRES).forEach(([k,v])=>gs.add(new Option(v.name+' · '+v.bpm,k))); gs.value=S.genre;
-$('loadGenre').onclick=()=>{ const g=GENRES[gs.value]; S.genre=gs.value; S.show=templateFor(gs.value); S.hitRows=baseHits(S.catVersion||'orig'); setBpm(g.bpm); save(); liveRefresh(); renderEditor(); updateLcd(-1); };
 function setBpm(v){ v=Math.max(60,Math.min(200,Number(v)||120)); S.bpm=v; $('bpm').value=v; $('bpmShow').textContent=v; save(); }
 $('bpm').onchange=e=>setBpm(e.target.value);
 let taps=[];
@@ -2546,8 +2671,16 @@ document.addEventListener('keydown',e=>{
   else if(e.key==='ArrowRight'){ e.preventDefault(); jumpBars(e.shiftKey?1:(S.jumpSize||4)); }
   else if(e.key==='ArrowLeft'){ e.preventDefault(); jumpBars(e.shiftKey?-1:-(S.jumpSize||4)); }
   else if(e.key==='n'||e.key==='N') nextSectionNow();
-  else if(e.key==='c'||e.key==='C'){ if(playing) rotateColor(performance.now()+10); }
+  else if(e.key==='c'||e.key==='C'){ if(S.lv.color.lock||!playing) lvNext('color'); else rotateColor(performance.now()+10); }
+  else if(e.key==='q'||e.key==='Q') lvNext('mov');
+  else if(e.key==='a'||e.key==='A') lvNext('dim');
+  else if((e.key==='x'||e.key==='X')&&!e.repeat){ const s=lvList('stb').find(c=>!c.pending); if(s){ lvXKey=s.name; lvDown(s.name); } }
 });
+let lvXKey=null;
+document.addEventListener('keyup',e=>{ if((e.key==='x'||e.key==='X')&&lvXKey){ lvUp(lvXKey); lvXKey=null; } });
+$('edFold').onclick=()=>{ S.edOpen=!S.edOpen; save(); edFoldUi(); };
+function edFoldUi(){ $('editor').classList.toggle('fold',!S.edOpen); $('edFold').textContent=S.edOpen?'Ocultar editor':'Mostrar editor'; $('edFold').setAttribute('aria-expanded',S.edOpen?'true':'false'); }
+edFoldUi(); renderLv();
 
 const THEMES=['auto','dark','light'], TLABEL={auto:'◐ Tema: automático',dark:'☾ Modo noche',light:'☀ Modo día'};
 let theme='dark'; try{theme=localStorage.getItem('cabinaTema2')||'dark';}catch(e){}
@@ -2574,8 +2707,9 @@ applyTheme();
   }
   function save(order){ try{ localStorage.setItem(DOCK_KEY,JSON.stringify(order)); }catch(e){} }
   function move(id,d){ const o=current(), i=o.indexOf(id), j=i+d; if(i<0||j<0||j>=o.length) return; [o[i],o[j]]=[o[j],o[i]]; apply(o,id); save(o); }
-  // orden guardado (las secciones nuevas que no conozca van al final)
-  try{ const o=JSON.parse(localStorage.getItem(DOCK_KEY)||'null'); if(Array.isArray(o)) apply(o.filter(id=>DEFAULT.includes(id)).concat(DEFAULT.filter(id=>!o.includes(id)))); }catch(e){}
+  // orden guardado (las secciones nuevas entran en su lugar de siempre)
+  try{ const o=JSON.parse(localStorage.getItem(DOCK_KEY)||'null'); if(Array.isArray(o)){ const r=o.filter(id=>DEFAULT.includes(id));
+    DEFAULT.forEach((id,i)=>{ if(!r.includes(id)) r.splice(Math.min(i,r.length),0,id); }); apply(r); } }catch(e){}
   // modo ordenar
   let editing=false, drag=null;
   const eb=$('dockEdit'), rb=$('dockReset');
