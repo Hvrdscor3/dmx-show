@@ -699,6 +699,19 @@ details.panel>summary::-webkit-details-marker{display:none}
 .lvg .sp.q{outline:2px dashed var(--led);outline-offset:-2px}
 .lvg .sp.held{background:var(--led);color:#000}
 .lvg .sp.latch{border-color:var(--led);border-style:dashed}
+.bsg{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:8px}
+#bsBox{padding-bottom:12px}
+.bsc{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--card)}
+.bsc.cur{border-color:var(--go)}
+.bst{font-size:13px;margin-bottom:6px}.bst b{font-size:14px;margin-right:8px}.bst input{width:70px}
+.bsr{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px}
+.bsl{font-size:12px;color:var(--muted);min-width:80px}
+.bsn{font-size:13px;font-weight:600;min-width:130px}
+.bsp{font-size:12px;padding:4px 9px;border-radius:8px;border:1px solid var(--line);background:var(--ice2);color:var(--ink);min-height:0}
+.bsp.now{border-color:var(--go);font-weight:600}
+.bsp.pend{border-style:dashed;color:var(--muted)}
+.bsev{display:flex;flex-wrap:wrap;gap:14px;margin-top:10px}
+.bsm{margin-top:10px;padding:10px 12px;border:1px dashed var(--line);border-radius:12px}.bsm .hint{margin:4px 0}
 #editor.fold>:not(.edhead){display:none}
 .edfold{margin-left:auto}
 </style>
@@ -724,6 +737,7 @@ details.panel>summary::-webkit-details-marker{display:none}
       <h2>En vivo <em>por capas</em></h2>
       <p class="hint">Toca una escena y entra en el siguiente compás; la capa queda <b>fija</b> aunque cambie la sección. Suelta el fijo para que la sección mande otra vez. Shutter: mantén presionado; doble toque lo deja prendido. Teclas: <code>Q</code> otro movimiento · <code>A</code> otro dimmer · <code>C</code> otro color · mantener <code>X</code> shutter.</p>
     </div>
+    <div id="bsBox"></div>
     <div id="lvRows"></div>
   </section>
 
@@ -1422,10 +1436,32 @@ function sendStd(k,t){
   curStd=s; queueStdUi();
 }
 function stdOff(t){ if(curStd&&S.std.mode==='hold') off(stdNote(curStd),t); curStd=null; queueStdUi(); }
+// ---------- BASES POR BPM (Main Show) ----------
+// la base pone movimiento, dimmer y color según el BPM; la sección solo pone los extras (efectos, láser, shutter).
+// entre los dos rangos (p. ej. 120 a 128) se queda la base que ya estaba. Solo usa escenas con MIDI.
+let BS={cur:null,mov:0,bars:0};
+function baseKey(){
+  const B=S.bases; if(!B||!B.on||mode==='song') return null;
+  if(B.mode==='lenta'||B.mode==='rapida') return B.mode;
+  if(S.bpm<=B.lenta.bpm) return 'lenta'; if(S.bpm>=B.rapida.bpm) return 'rapida';
+  return BS.cur||'lenta';
+}
+const baseOk=(k,l)=>((S.bases[k]||{})[l]||[]).filter(n=>{ const c=sc(n); return c&&!c.pending; });
+// si una capa de la base no tiene nada con MIDI, usa la de la otra base para no quedarse a oscuras
+const baseList=(k,l)=>{ const a=baseOk(k,l); return a.length?a:baseOk(k==='lenta'?'rapida':'lenta',l); };
+// devuelve true si cambió la base (se revisa en el tiempo 1)
+function baseCheck(){ const k=baseKey(); if(k===BS.cur) return false; BS={cur:k,mov:0,bars:0}; colorIdx=0; return true; }
+function curSec(){
+  const sec=obj(live)||{fixed:[],colors:[],every:4}, k=baseKey(); if(!k) return sec;
+  const mv=baseList(k,'mov'), dm=baseList(k,'dim'), co=baseList(k,'color');
+  const drop=n=>{ const c=sc(n); if(!c) return false; const l=lvLayer(c); return (l==='mov'&&mv.length)||(l==='dim'&&dm.length); };
+  const fixed=sec.fixed.filter(n=>!drop(n)); if(mv.length) fixed.push(mv[BS.mov%mv.length]); fixed.push(...dm);
+  return {fixed,colors:co.length?co:sec.colors,every:co.length?S.bases.colEvery:sec.every};
+}
 function applySection(t,keepColor){
   if(!keepColor){ sendStd(live,t); suiteSection(live,t); }
-  const sec=obj(live)||{fixed:[],colors:[]};
-  if(!keepColor){ colorIdx=0; }
+  const sec=curSec();
+  if(!keepColor&&!baseKey()){ colorIdx=0; }
   curColor=S.lv.color.lock?(S.lv.color.pick||null):(sec.colors.length?sec.colors[colorIdx%sec.colors.length]:null);
   const want=new Set(sec.fixed.filter(n=>!lvLocked(n))); if(curColor) want.add(curColor);
   lvWant().forEach(n=>want.add(n));
@@ -1436,7 +1472,7 @@ function applySection(t,keepColor){
   queueUi();
 }
 function rotateColor(t){
-  const sec=obj(live); if(!sec||sec.colors.length<2||S.lv.color.lock) return;
+  const sec=curSec(); if(sec.colors.length<2||S.lv.color.lock) return;
   colorIdx=(colorIdx+1)%sec.colors.length;
   const next=sec.colors[colorIdx];
   if(curColor && curColor!==next) setScene(curColor,false,t);
@@ -1459,9 +1495,10 @@ function quantOk(){
   return q==='now' || (q==='beat' && step%4===0) || (q==='half' && step%8===0) || step===0;
 }
 function fire(t){
-  let switched=false;
+  let switched=false, baseNew=false;
   if(step===0){
-    bar++; barsInSec++;
+    bar++; barsInSec++; if(bar===1) BS={cur:null,mov:0,bars:0};
+    baseNew=baseCheck();
     if(bar===1){ applySection(t); switched=true; }
     else if(!queued && autoOn() && barsInSec>lenOf(live) && !skFollowing()) queued=nextKey(live);
   }
@@ -1476,7 +1513,15 @@ function fire(t){
     barsInSec=jumpPos!=null?jumpPos:(step===0?1:0); jumpPos=null; queued=null; switched=true;
   }
   if(Object.keys(LVQ).length && bar>0 && quantOk()) lvFlush(t);
-  if(step===0 && !switched && bar>1){
+  if(step===0 && bar>1 && BS.cur){
+    // con base: movimiento y color llevan su propia cuenta, no se reinician con cada sección
+    if(baseNew){ if(!switched) applySection(t,true); }
+    else { BS.bars++;
+      if(BS.bars%S.bases.movEvery===0){ BS.mov++; applySection(t,true); }
+      if(BS.bars%curSec().every===0) rotateColor(t); }
+    queueUi();
+  } else if(step===0 && baseNew && bar>1 && !switched) applySection(t,true);
+  else if(step===0 && !switched && bar>1){
     const ev=+((obj(live)||{}).every)||4;
     if((barsInSec-1)%ev===0 && barsInSec>1) rotateColor(t);
   }
@@ -1764,8 +1809,48 @@ function lvUp(name){
   if(LV_LATCH.has(name)||!LV_KEEP.has(name)) return;
   LV_KEEP.delete(name); setScene(name,false,performance.now()+5); queueUi();
 }
+// ---------- bases por BPM: panel ----------
+const BS_NAME={lenta:'Base lenta',rapida:'Base rápida'}, BS_LAY=[['mov','Movimiento'],['dim','Dimmer'],['color','Color']];
+const shortName=n=>n.replace(/^[^|]{1,6}\|\s*/,'');
+let bsSig='', bsEdit=false;
+function bsChanged(edited){ if(edited) S.bases.edited=true; save(); baseCheck(); if(playing) applySection(performance.now()+20,true); queueUi(); }
+function renderBases(){
+  const box=$('bsBox'), B=S.bases; if(!box||!B) return;
+  if(!S.cat.length){ box.innerHTML=''; bsSig=''; return; }
+  const k=baseKey(), used={}; if(k) BS_LAY.forEach(([l])=>{ const a=baseList(k,l); used[l]=l==='mov'?[a[BS.mov%(a.length||1)]]:l==='color'?[curColor]:a; });
+  const sig=JSON.stringify([B,k,used,playing,bsEdit,mode,S.cat.map(c=>c.name+c.pending+c.ch+c.note)]); if(sig===bsSig) return; bsSig=sig;
+  box.innerHTML='';
+  const h=el('div','lvh'); h.appendChild(el('b','','Base por BPM'));
+  h.appendChild(el('span','lvst'+(k?' fix':''),!B.on?'Apagada: la sección elige movimiento, dimmer y color':mode==='song'?'En pausa: suena una canción especial':'Usando '+BS_NAME[k].toLowerCase()+(B.mode==='auto'?' por los '+Math.round(S.bpm)+' BPM':' (elegida por ti)')));
+  [['auto','Auto'],['lenta','Lenta'],['rapida','Rápida'],['off','Apagada']].forEach(([v,t])=>{ const b=el('button','mini',t); b.type='button'; b.setAttribute('aria-pressed',(v==='off'?!B.on:B.on&&B.mode===v)?'true':'false');
+    b.onclick=()=>{ B.on=v!=='off'; if(B.on) B.mode=v; bsChanged(); }; h.appendChild(b); });
+  const e=el('button','mini',bsEdit?'Listo':'Editar'); e.type='button'; e.onclick=()=>{ bsEdit=!bsEdit; queueUi(); }; h.appendChild(e); box.appendChild(h);
+  const g=el('div','bsg'); box.appendChild(g);
+  ['lenta','rapida'].forEach(q=>{ const x=B[q], d=el('div','bsc'+(k===q?' cur':'')); g.appendChild(d);
+    const t=el('div','bst'); t.appendChild(el('b','',BS_NAME[q])); 
+    const num=(val,set,lab,min,max)=>{ const i=el('input'); i.type='number'; i.min=min; i.max=max; i.value=val; i.setAttribute('aria-label',lab); i.onchange=()=>{ set(Math.max(min,Math.min(max,Math.round(+i.value)||val))); bsChanged(true); }; return i; };
+    t.appendChild(el('span','',q==='lenta'?'hasta ':'desde ')); if(bsEdit) t.appendChild(num(x.bpm,v=>x.bpm=v,'BPM de '+BS_NAME[q],60,200)); else t.appendChild(el('span','',String(x.bpm))); t.appendChild(el('span','',' BPM')); d.appendChild(t);
+    BS_LAY.forEach(([l,lab])=>{ const r=el('div','bsr'); r.appendChild(el('span','bsl',lab));
+      if(!x[l].length) r.appendChild(el('span','vernote','ninguna'));
+      x[l].forEach(n=>{ const c=sc(n), now=k===q&&(used[l]||[]).includes(n);
+        const p=el(bsEdit?'button':'span','bsp'+(now?' now':'')+(!c||c.pending?' pend':''),shortName(n)+(!c?' · ya no existe':c.pending?' · sin MIDI':'')+(bsEdit?' ✕':''));
+        if(bsEdit){ p.type='button'; p.setAttribute('aria-label','Quitar '+n); p.onclick=()=>{ x[l]=x[l].filter(m=>m!==n); bsChanged(true); }; } r.appendChild(p); });
+      if(bsEdit){ const s=el('select'); s.setAttribute('aria-label','Agregar '+lab.toLowerCase()+' a '+BS_NAME[q]); s.add(new Option('+ Agregar…',''));
+        S.cat.filter(c=>lvLayer(c)===l&&!x[l].includes(c.name)).forEach(c=>s.add(new Option(c.name+(c.pending?' · sin MIDI':''),c.name))); s.onchange=()=>{ if(s.value){ x[l].push(s.value); bsChanged(true); } }; r.appendChild(s); }
+      d.appendChild(r); }); });
+  const ev=el('div','bsev'); [['movEvery','Cambiar movimiento cada'],['colEvery','Cambiar color cada']].forEach(([p,t])=>{ const L=el('label','f inline',t+' '); const s=el('select');
+    [1,2,4,8,16,32].forEach(n=>s.add(new Option(n+(n===1?' compás':' compases'),n))); s.value=B[p]; s.onchange=()=>{ B[p]=+s.value; bsChanged(true); }; L.appendChild(s); ev.appendChild(L); }); box.appendChild(ev);
+  const miss=[...new Set(['lenta','rapida'].flatMap(q=>BS_LAY.flatMap(([l])=>B[q][l])))].map(sc).filter(c=>c&&c.pending);
+  if(miss.length){ const m=el('div','bsm'); m.appendChild(el('b','','Faltan '+miss.length+' por asignar en Pro DMX'));
+    m.appendChild(el('p','hint','La app se las salta hasta que tengan MIDI. En Pro DMX pon la escena a escuchar MIDI, dale Probar aquí y luego Ya la asigné.'));
+    miss.forEach(c=>{ const r=el('div','bsr'); r.appendChild(el('span','bsn',c.name)); r.appendChild(el('span','vernote','canal '+c.ch+' · nota '+c.note));
+      const p=el('button','mini','Probar'); p.type='button'; p.setAttribute('aria-label','Probar '+c.name); p.onclick=()=>tap1(c,performance.now());
+      const y=el('button','mini','Ya la asigné'); y.type='button'; y.setAttribute('aria-label','Ya asigné '+c.name); y.onclick=()=>{ c.pending=false; const o=(S.importCat||[]).find(z=>z.name===c.name); if(o) o.pending=false; save(); lvSig=''; renderCat(); renderEditor(); queueUi(); };
+      r.append(p,y); m.appendChild(r); }); box.appendChild(m); }
+}
 let lvSig='';
 function renderLv(){
+  renderBases();
   const box=$('lvRows'); if(!box) return;
   const sig=S.cat.map(c=>c.name+lvLayer(c)).join('|');
   if(sig!==lvSig){ lvSig=sig; box.innerHTML='';
@@ -1805,7 +1890,7 @@ function renderLv(){
     if(k==='stb'){ const m=row.querySelector('.lvman'); m.setAttribute('aria-pressed',L.lock?'true':'false');
       st.textContent=L.lock?'Solo tú: la sección no prende extras ni golpes':'La sección también prende extras y golpes'; st.classList.toggle('fix',L.lock); }
     else { row.querySelector('.lvfix').setAttribute('aria-pressed',L.lock?'true':'false');
-      st.textContent=q?'Cambia en el compás → '+(LVQ[k]||'nada'):L.lock?'Fijo: '+(L.pick||(k==='color'?'sin color':'apagado')):'La sección manda'; st.classList.toggle('fix',L.lock||q); }
+      st.textContent=q?'Cambia en el compás → '+(LVQ[k]||'nada'):L.lock?'Fijo: '+(L.pick||(k==='color'?'sin color':'apagado')):baseKey()?'La base manda':'La sección manda'; st.classList.toggle('fix',L.lock||q); }
     row.querySelectorAll('.sp').forEach(b=>{ const n=b.dataset.n;
       const on=k==='stb'?LV_KEEP.has(n):(L.lock?L.pick===n:lit.has(n));
       b.classList.toggle('on',on); b.classList.toggle('lit',lit.has(n)); b.setAttribute('aria-pressed',on?'true':'false');
@@ -2454,7 +2539,7 @@ $('skRawBtn').onclick=()=>{ $('skRaw').textContent=JSON.stringify(SK.detail||{},
 if(S.sk.on) skStart();
 
 // controles
-function setBpm(v){ v=Math.max(60,Math.min(200,Number(v)||120)); S.bpm=v; $('bpm').value=v; $('bpmShow').textContent=v; save(); }
+function setBpm(v){ v=Math.max(60,Math.min(200,Number(v)||120)); S.bpm=v; $('bpm').value=v; $('bpmShow').textContent=v; save(); if(!playing) queueUi(); }
 $('bpm').onchange=e=>setBpm(e.target.value);
 let taps=[];
 function tapTempo(){ const n=performance.now(); taps=taps.filter(t=>n-t<2000); taps.push(n);
@@ -2493,6 +2578,7 @@ const SEC_RX={intro:/^\s*intro\b/i,build:/^\s*(build(up)?|subida|riser)\b/i,drop
 const secName=n=>SECS.some(k=>SEC_RX[k].test(n));
 function guessCat(n){ const u=n.toUpperCase();
   if(/^B\s*\||\b(RED|BLUE|CYAN|PINK|GREEN|YELLOW|WHITE|ROJO|AZUL|VERDE|AMARILLO|ROSA|BLANCO|MAGENTA|NARANJA|CIAN|MORADO|PURPLE|ORANGE)\b/.test(u)&&!/WASH|WHASH|LZR|LASER|LAZER|STROB/.test(u)) return 'color';
+  if(/\bDIMM?ER/.test(u)) return 'dim';
   if(/LZR|LASER|LAZER|LASE\b/.test(u)) return 'laser';
   if(/STROB|SHUTT|SHUTER|FLASH|BLINDER|CEGADOR|BLACK|KILL|OPEN BEAM/.test(u)) return 'strobe';
   if(/WASH|WHASH|^W\s*\|/.test(u)) return 'wash';
@@ -2646,11 +2732,25 @@ $('pdFile').onchange=async e=>{ const f=e.target.files[0]; e.target.value=''; if
 };
 $('pdSections').checked=S.importUseNames!==false;
 $('pdSections').onchange=e=>{ S.importUseNames=e.target.checked; save(); if(isImp()){ S.show=templateFor(S.genre); S.hitRows=baseHits('import'); save(); renderEditor(); } };
+// arma las bases con las escenas de la pestaña MAIN SHOW, por nombre
+function buildBases(){
+  const pool=S.cat.filter(c=>/main/i.test(c.page||'')), nm=c=>c.name.replace(/\s*\((MAIN[^)]*)\)\s*$/i,'').trim();
+  const f=(...rx)=>rx.map(r=>pool.find(c=>r.test(nm(c)))).filter(Boolean).map(c=>c.name);
+  const lenta={bpm:120,mov:f(/^MOV\s*\|\s*DROP MAIN$/i,/^MOV\s*\|\s*SQUARE( 1)?$/i,/^MOV\s*\|\s*SQUARE 2$/i),dim:f(/^(DIM\s*\|\s*)?SLOW DIMMER$/i),
+    color:pool.filter(c=>c.cat==='color'&&!/PRIDE|ARCO/i.test(c.name)).map(c=>c.name)};
+  const rapida={bpm:128,mov:f(/^MOV\s*\|\s*EDM 1$/i,/^MOV\s*\|\s*EDM 2$/i),dim:f(/^DIM\s*\|\s*DIMMER 1$/i),color:f(/\b(WHITE|BLANCO)$/i,/\b(CYAN|CIAN)$/i,/\b(YELLOW|AMARILLO)$/i)};
+  return {on:!!(lenta.mov.length||rapida.mov.length),mode:'auto',edited:false,movEvery:16,colEvery:4,lenta,rapida};
+}
+function initBases(){
+  const B=S.bases, vivo=B&&['lenta','rapida'].some(k=>['mov','dim','color'].some(l=>B[k][l].some(n=>sc(n))));
+  if(!(B&&B.edited&&vivo)) S.bases=buildBases();   // lo que tú editaste se respeta al volver a importar
+  BS={cur:null,mov:0,bars:0};
+}
 function setVersion(v){
   if(playing) allOff(performance.now());
   S.catVersion=v; S.cat=baseCat(v);
-  S.hitRows=baseHits(v); S.show=templateFor(S.genre); lit.clear(); curColor=null;
-  save(); renderCat(); renderEditor(); updateVersionUi(); if(playing) applySection(performance.now()+20);
+  S.hitRows=baseHits(v); S.show=templateFor(S.genre); lit.clear(); curColor=null; initBases();
+  save(); renderCat(); renderEditor(); renderLv(); updateVersionUi(); if(playing) applySection(performance.now()+20);
 }
 function updateVersionUi(){
   const n=(S.importCat||[]).length;
@@ -2680,6 +2780,7 @@ let lvXKey=null;
 document.addEventListener('keyup',e=>{ if((e.key==='x'||e.key==='X')&&lvXKey){ lvUp(lvXKey); lvXKey=null; } });
 $('edFold').onclick=()=>{ S.edOpen=!S.edOpen; save(); edFoldUi(); };
 function edFoldUi(){ $('editor').classList.toggle('fold',!S.edOpen); $('edFold').textContent=S.edOpen?'Ocultar editor':'Mostrar editor'; $('edFold').setAttribute('aria-expanded',S.edOpen?'true':'false'); }
+if(!S.bases) initBases();
 edFoldUi(); renderLv();
 
 const THEMES=['auto','dark','light'], TLABEL={auto:'◐ Tema: automático',dark:'☾ Modo noche',light:'☀ Modo día'};
